@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # run_tests.sh — run roundtrip.sh over the listings named in one or more manifest files.
 #
-# usage: ./run_tests.sh [-k keepdir] [-x] [-q] path/to/decoder manifest.txt [manifest.txt ...]
+# usage: ./run_tests.sh [-k keepdir] [-t text] [-x] [-q | -v] [manifest.txt ...]
 #
+# Run from the crate root. Builds the release binary with cargo, then tests it against
+# tests.txt (or the manifests you name). Change DECODER below if your binary has another name.
+#
+#   -t TEXT  only run listings whose path contains TEXT, e.g. -t 0039. If that leaves exactly
+#            one listing, it runs verbosely (decoder stderr live, decoded output, diffs).
 #   -k DIR   keep intermediate files for failing listings under DIR (wiped at the start of each run)
 #   -x       stop at the first unexpected failure
 #   -q       quiet: only print failures, surprises and the summary
+#   -v       verbose: full roundtrip.sh -v output for every listing
 #
 # Manifest format (one entry per line):
 #
@@ -25,31 +31,36 @@
 
 set -u
 
+DECODER=target/release/sim8086
+MANIFEST=tests.txt
+
 here=$(cd "$(dirname "$0")" && pwd)
 roundtrip=${ROUNDTRIP:-$here/roundtrip.sh}
 
 keep=""
 stop_first=0
 quiet=0
-while getopts "k:xqh" opt; do
+verbose=0
+filter=""
+while getopts "k:t:xqvh" opt; do
   case $opt in
     k) keep=$OPTARG ;;
     x) stop_first=1 ;;
     q) quiet=1 ;;
+    v) verbose=1 ;;
+    t) filter=$OPTARG ;;
     h) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
-    *) echo "usage: $0 [-k keepdir] [-x] [-q] path/to/decoder manifest.txt [...]" >&2; exit 2 ;;
+    *) echo "usage: $0 [-k keepdir] [-t text] [-x] [-q | -v] [manifest.txt ...]" >&2; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
 
-if [ $# -lt 2 ]; then
-  echo "usage: $0 [-k keepdir] [-x] [-q] path/to/decoder manifest.txt [...]" >&2
-  exit 2
-fi
-decoder=$1; shift
+[ $# -eq 0 ] && set -- "$MANIFEST"
+decoder=$DECODER
 
+cargo build --release --quiet || { echo "error: cargo build failed" >&2; exit 2; }
 if [ ! -x "$decoder" ]; then
-  echo "error: decoder '$decoder' is not an executable file (did you build it?)" >&2
+  echo "error: $decoder not found after building; set DECODER at the top of $0" >&2
   exit 2
 fi
 if [ ! -f "$roundtrip" ]; then
@@ -63,6 +74,7 @@ if [ -n "$keep" ]; then
   mkdir -p "$keep"
   export ROUNDTRIP_KEEP=$keep
 fi
+export ROUNDTRIP_QUIET=1
 
 # ---- collect entries: parallel lists of paths and "expect failure" flags --------------------
 paths=()
@@ -72,10 +84,17 @@ seen=$'\n'
 
 add_entry() { # path xfail
   set -- "${1#"$PWD"/}" "$2"                         # show paths under the current folder as relative
+  case "$1" in *"$filter"*) ;; *) return ;; esac      # -t filter (empty filter matches all)
   case "$seen" in *$'\n'"$1"$'\n'*) return ;; esac   # skip duplicates
   seen="$seen$1"$'\n'
   paths+=("$1")
   xfails+=("$2")
+}
+
+report_missing() { # only count entries the -t filter would have selected
+  case "$line" in *"$filter"*) ;; *) return ;; esac
+  echo "MISSING $manifest:$lineno: $1"
+  missing=$((missing + 1))
 }
 
 shopt -s nullglob
@@ -115,8 +134,7 @@ for manifest in "$@"; do
         for f in $pattern; do matches+=("$f"); done
         IFS=$old_ifs
         if [ ${#matches[@]} -eq 0 ]; then
-          echo "MISSING $manifest:$lineno: pattern matched nothing: $line"
-          missing=$((missing + 1))
+          report_missing "pattern matched nothing: $line"
         else
           for f in "${matches[@]}"; do add_entry "$f" "$xfail"; done
         fi
@@ -125,8 +143,7 @@ for manifest in "$@"; do
         if [ -f "$pattern" ]; then
           add_entry "$pattern" "$xfail"
         else
-          echo "MISSING $manifest:$lineno: $line"
-          missing=$((missing + 1))
+          report_missing "$line"
         fi
         ;;
     esac
@@ -138,27 +155,38 @@ shopt -u nullglob
 pass=0; fail=0; xfail_n=0; xpass=0
 total=${#paths[@]}
 
+if [ $total -eq 0 ] && [ -n "$filter" ]; then
+  echo "no listing in the manifest(s) matches '$filter'" >&2
+  exit 2
+fi
+[ $total -eq 1 ] && [ -n "$filter" ] && [ $quiet = 0 ] && verbose=1
+
 i=0
 while [ $i -lt $total ]; do
   f=${paths[$i]}
   expect_fail=${xfails[$i]}
   i=$((i + 1))
 
-  out=$(bash "$roundtrip" "$decoder" "$f")
-  rc=$?
+  if [ $verbose = 1 ]; then
+    bash "$roundtrip" -v "$decoder" "$f"; rc=$?     # print live; nothing to capture
+    out=""
+    [ "$expect_fail" = 1 ] && [ $rc -ne 0 ] && echo "(expected failure: marked '!' in the manifest)"
+  else
+    out=$(bash "$roundtrip" -q "$decoder" "$f"); rc=$?
+  fi
 
   if [ $rc -eq 0 ] && [ "$expect_fail" = 0 ]; then
     pass=$((pass + 1))
-    [ $quiet = 1 ] || echo "$out"
+    [ $quiet = 1 ] || [ -z "$out" ] || echo "$out"
   elif [ $rc -ne 0 ] && [ "$expect_fail" = 1 ]; then
     xfail_n=$((xfail_n + 1))
-    [ $quiet = 1 ] || echo "X$out"
+    [ $quiet = 1 ] || [ -z "$out" ] || echo "X$out"
   elif [ $rc -eq 0 ]; then
     xpass=$((xpass + 1))
     echo "XPASS $f  (marked '!' but passes now: remove the '!' from the manifest)"
   else
     fail=$((fail + 1))
-    echo "$out"
+    [ -z "$out" ] || echo "$out"
     if [ $stop_first = 1 ]; then
       echo "stopping at first failure (-x)"
       break
