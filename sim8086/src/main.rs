@@ -26,7 +26,8 @@ struct MovRegMem {
     // Byte 0
     pub w: bool,
     pub d: bool,
-    pub opcode: B6,
+    #[skip]
+    _opcode: B6,
     // Byte 1
     pub reg_mem: B3,
     pub reg: B3,
@@ -53,6 +54,15 @@ fn num_bytes_dispersion(mode: u8, reg_mem: u8) -> usize {
     }
 }
 
+fn get_dispersion_value(wide: bool, disp_lo: u8, disp_hi: u8) -> u16 {
+    if !wide && ((disp_lo >> 7) & 1) == 1 {
+        // Special sign extend
+        u16::from_le_bytes([disp_lo, 0xFF])
+    } else {
+        u16::from_le_bytes([disp_lo, disp_hi])
+    }
+}
+
 impl MovRegMem {
     pub const OPCODE: u8 = 0b100010;
 
@@ -68,7 +78,7 @@ impl MovRegMem {
         } else {
             (reg, reg_mem)
         };
-        format!("mov {}, {}", dest, src)
+        format!("mov {}, {}\t;MovRegMem", dest, src)
     }
 
     fn num_bytes_dispersion(&self) -> usize {
@@ -79,11 +89,28 @@ impl MovRegMem {
         get_reg_field_encoding(self.w(), self.reg()).into()
     }
 
+    fn get_dispersion_value(&self) -> u16 {
+        if self.mode() == 0b10 || (self.mode() == 0b00 && self.reg_mem() == 0b110) {
+            // 16 bits for disp
+            u16::from_le_bytes([self.disp_lo(), self.disp_hi()])
+        } else {
+            // 8 bits or fewer
+            u16::from_le_bytes([
+                self.disp_lo(),
+                if (self.disp_lo() & 0x80) == 0x80 {
+                    0xFF
+                } else {
+                    0
+                },
+            ])
+        }
+    }
+
     fn reg_mem_decode(&self) -> String {
         match self.mode() {
             0b00 => {
                 if self.reg_mem() == 0b110 {
-                    format!("[{}]", u16::from_le_bytes([self.disp_lo(), self.disp_hi()]),)
+                    format!("[{}]", self.get_dispersion_value(),)
                 } else {
                     format!(
                         "[{}]",
@@ -94,10 +121,10 @@ impl MovRegMem {
             0b10 | 0b01 => format!(
                 "[{} + {}]",
                 EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize],
-                u16::from_le_bytes([self.disp_lo(), self.disp_hi()]),
+                self.get_dispersion_value(),
             ),
             0b11 => get_reg_field_encoding(self.w(), self.reg_mem()).into(),
-            _ => todo!("MovRegMem other Modes"),
+            _ => panic!("Impossible"),
         }
     }
 }
@@ -107,10 +134,12 @@ impl MovRegMem {
 struct MovImmRegMem {
     // Byte 0
     pub w: bool,
-    pub opcode: B7,
+    #[skip]
+    _opcode: B7,
     // Byte 1
     pub reg_mem: B3,
-    pub reserved: B3,
+    #[skip]
+    _reserved: B3,
     pub mode: B2,
     // Bytes 2-5
     pub disp_lo: u8,
@@ -134,9 +163,43 @@ impl MovImmRegMem {
         1 + if self.w() { 1 } else { 0 }
     }
 
+    fn get_dispersion_value(&self) -> u16 {
+        get_dispersion_value(self.w(), self.disp_lo(), self.disp_hi())
+    }
+
+    fn reg_mem_decode(&self) -> String {
+        match self.mode() {
+            0b00 => {
+                if self.reg_mem() == 0b110 {
+                    format!("[{}]", self.get_dispersion_value(),)
+                } else {
+                    format!(
+                        "[{}]",
+                        EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize]
+                    )
+                }
+            }
+            0b10 | 0b01 => format!(
+                "[{} + {}]",
+                EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize],
+                self.get_dispersion_value(),
+            ),
+            0b11 => get_reg_field_encoding(self.w(), self.reg_mem()).into(),
+            _ => panic!("Impossible"),
+        }
+    }
+
     pub fn to_string(&self) -> String {
-        todo!()
-        // format!("mov {}, {}", self.dest_decode(), self.source_decode())
+        format!(
+            "mov {}, {}{}\t;MovImmRegMem",
+            self.reg_mem_decode(),
+            if self.mode() == 0b00 || self.mode() == 0b01 || self.mode() == 0b10 {
+                if self.w() { "word " } else { "byte " }
+            } else {
+                ""
+            },
+            u16::from_le_bytes([self.data_lo(), self.data_hi()]),
+        )
     }
 }
 
@@ -146,7 +209,8 @@ struct MovImmReg {
     // Byte 0
     pub reg: B3,
     pub w: bool,
-    pub opcode: B4,
+    #[skip]
+    _opcode: B4,
     // Bytes 1-2
     pub data_lo: u8,
     pub data_hi: u8,
@@ -165,7 +229,7 @@ impl MovImmReg {
 
     fn to_string(&self) -> String {
         format!(
-            "mov {}, {}",
+            "mov {}, {}\t;MovImmReg",
             self.dest_decode(),
             u16::from_le_bytes([self.data_lo(), self.data_hi()])
         )
@@ -173,6 +237,31 @@ impl MovImmReg {
 
     fn dest_decode(&self) -> &'static str {
         get_reg_field_encoding(self.w(), self.reg())
+    }
+}
+
+#[allow(dead_code)]
+#[bitfield]
+#[derive(Debug, PartialEq)]
+struct MovAccToFromMem {
+    // Byte 0
+    pub w: bool,
+    pub d: bool,
+    #[skip]
+    _opcode: B6,
+    // Bytes 1-2
+    pub addr_lo: u8,
+    pub addr_hi: u8,
+}
+
+impl MovAccToFromMem {
+    pub const OPCODE: u8 = 0b101000;
+
+    pub fn to_string(&self) -> String {
+        let acc = (if self.w() { "ax" } else { "al" }).into();
+        let mem = format!("[{}]", u16::from_le_bytes([self.addr_lo(), self.addr_hi()]),);
+        let (src, dest) = if self.d() { (acc, mem) } else { (mem, acc) };
+        format!("mov {}, {}\t;MovAccToFromMem", dest, src)
     }
 }
 
@@ -237,7 +326,7 @@ fn main() -> io::Result<()> {
                 }
             }
 
-            todo!("MovImmRegMem");
+            println!("{}", mov.to_string());
         } else if matches_opcode(byte, MovImmReg::OPCODE) {
             let mut mov = MovImmReg::from_header_byte(byte);
 
@@ -251,8 +340,15 @@ fn main() -> io::Result<()> {
                 }
             }
             println!("{}", mov.to_string());
+        } else if matches_opcode(byte, MovAccToFromMem::OPCODE) {
+            let mov = MovAccToFromMem::from_bytes([
+                byte,
+                expect_next_byte(&mut byte_stream)??,
+                expect_next_byte(&mut byte_stream)??,
+            ]);
+            println!("{}", mov.to_string());
         } else {
-            eprintln!("Unknown opcode: {:06b}", (byte >> 2));
+            eprintln!("Unknown header byte: {:08b}", byte);
             process::exit(1);
         }
     }
