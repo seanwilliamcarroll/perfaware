@@ -1,3 +1,4 @@
+use modular_bitfield::prelude::*;
 use std::env;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
@@ -14,9 +15,21 @@ impl OpCode {
     }
 }
 
-#[repr(C, packed)]
-struct MovInstruction {
-    bytes: [u8; 2],
+#[bitfield]
+#[derive(Debug, PartialEq)]
+struct MovRegReg {
+    // Byte 0
+    pub w: bool,
+    pub d: bool,
+    pub opcode: B6,
+    // Byte 1
+    pub reg_mem: B3,
+    pub reg: B3,
+    pub mode: B2,
+    // Byte 2
+    pub disp_lo: u8,
+    // Byte 3
+    pub disp_hi: u8,
 }
 
 static REG_FIELD_ENCODING: [[&str; 8]; 2] = [
@@ -24,50 +37,30 @@ static REG_FIELD_ENCODING: [[&str; 8]; 2] = [
     ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"],
 ];
 
-impl MovInstruction {
+fn get_reg_field_encoding(wide: bool, reg: u8) -> &'static str {
+    REG_FIELD_ENCODING[wide as usize][reg as usize]
+}
+
+impl MovRegReg {
     pub const OPCODE: OpCode = OpCode::Mov;
 
     pub fn to_string(&self) -> String {
         format!("mov {}, {}", self.dest_decode(), self.source_decode())
     }
 
-    pub fn w(&self) -> bool {
-        ((self.bytes[0] >> 0) & 0b1) != 0
-    }
-
-    pub fn d(&self) -> bool {
-        ((self.bytes[0] >> 1) & 0b1) != 0
-    }
-
-    pub fn mod_(&self) -> u8 {
-        (self.bytes[1] >> 6) & 0b11
-    }
-
-    pub fn reg(&self) -> u8 {
-        (self.bytes[1] >> 3) & 0b111
-    }
-
-    pub fn reg_mem(&self) -> u8 {
-        (self.bytes[1] >> 0) & 0b111
-    }
-
     fn dest_decode(&self) -> &'static str {
         let value = if self.d() { self.reg() } else { self.reg_mem() };
-        REG_FIELD_ENCODING[self.w() as usize][value as usize]
+        get_reg_field_encoding(self.w(), value)
     }
 
     fn source_decode(&self) -> &'static str {
         let value = if self.d() { self.reg_mem() } else { self.reg() };
-        match self.mod_() {
-            0b11 => REG_FIELD_ENCODING[self.w() as usize][value as usize],
+        match self.mode() {
+            0b11 => get_reg_field_encoding(self.w(), value),
             _ => todo!(),
         }
     }
 }
-
-// enum Instruction {
-//     Mov(MovInstruction),
-// }
 
 fn main() -> io::Result<()> {
     let filename = env::args_os().nth(1).unwrap_or_else(|| {
@@ -83,11 +76,10 @@ fn main() -> io::Result<()> {
     println!("bits 16");
 
     while let Some(Ok(byte)) = byte_stream.next() {
-        if (byte >> 2) == MovInstruction::OPCODE.as_u8() {
+        if (byte >> 2) == MovRegReg::OPCODE.as_u8() {
             let second_byte = byte_stream.next().ok_or(io::ErrorKind::NotFound)??;
-            let mov = MovInstruction {
-                bytes: [byte, second_byte],
-            };
+            let bytes = [byte, second_byte, 0u8, 0u8];
+            let mov = MovRegReg::from_bytes(bytes);
             println!("{}", mov.to_string());
         } else {
             eprintln!("Unknown opcode: {:06b}", (byte >> 2));
