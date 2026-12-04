@@ -1,23 +1,6 @@
 use std::env;
-use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io;
 use std::process;
-
-static EFFECTIVE_ADDR_FIELD_ENCODING: [&str; 8] = [
-    "bx + si", "bx + di", "bp + si", "bp + di", "si", "di", "bp", "bx",
-];
-
-static REG_FIELD_ENCODING: [[&str; 8]; 2] = [
-    // Mode 11
-    // W: 0
-    ["al", "cl", "dl", "bl", "ah", "ch", "dh", "bh"],
-    // W: 1
-    ["ax", "cx", "dx", "bx", "sp", "bp", "si", "di"],
-];
-
-fn get_reg_field_encoding(wide: bool, reg: u8) -> &'static str {
-    REG_FIELD_ENCODING[wide as usize][reg as usize]
-}
 
 // Want to produce instructions
 
@@ -26,6 +9,35 @@ enum Operation {
     Add,
     Sub,
     Cmp,
+    Jnz,
+    Je,
+    Jl,
+    Jle,
+    Jb,
+    Jbe,
+    Jp,
+    Jo,
+    Js,
+    Jnl,
+    Jg,
+    Jnb,
+    Ja,
+    Jnp,
+    Jno,
+    Jns,
+    Loop,
+    Loopz,
+    Loopnz,
+    Jcxz,
+}
+
+impl Operation {
+    fn can_be_signed(&self) -> bool {
+        match self {
+            Self::Add | Self::Sub | Self::Cmp => true,
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Operation {
@@ -35,6 +47,26 @@ impl std::fmt::Display for Operation {
             Self::Add => "add",
             Self::Sub => "sub",
             Self::Cmp => "cmp",
+            Self::Jnz => "jnz",
+            Self::Je => "je",
+            Self::Jl => "jl",
+            Self::Jle => "jle",
+            Self::Jb => "jb",
+            Self::Jbe => "jbe",
+            Self::Jp => "jp",
+            Self::Jo => "jo",
+            Self::Js => "js",
+            Self::Jnl => "jnl",
+            Self::Jg => "jg",
+            Self::Jnb => "jnb",
+            Self::Ja => "ja",
+            Self::Jnp => "jnp",
+            Self::Jno => "jno",
+            Self::Jns => "jns",
+            Self::Loop => "loop",
+            Self::Loopz => "loopz",
+            Self::Loopnz => "loopnz",
+            Self::Jcxz => "jcxz",
         };
         write!(f, "{string}")
     }
@@ -275,6 +307,7 @@ enum Operand {
     Reg(Register),
     Mem(MemoryLocation),
     Imm(u16),
+    Signed8BitImm(i8),
 }
 
 impl std::fmt::Display for Operand {
@@ -283,6 +316,15 @@ impl std::fmt::Display for Operand {
             Self::Reg(reg) => reg.fmt(f),
             Self::Mem(mem) => mem.fmt(f),
             Self::Imm(value) => write!(f, "{value}"),
+            Self::Signed8BitImm(value) => {
+                // +2 is a hack
+                if *value >= 0i8 {
+                    write!(f, "$ + 2 + {value}")
+                } else {
+                    let value = value.abs();
+                    write!(f, "$ + 2 - {value}")
+                }
+            }
         }
     }
 }
@@ -305,17 +347,24 @@ impl Operand {
         }
     }
 
-    fn from_data_bytes(bytes: &[u8], position: usize, wide: bool) -> (Self, usize) {
+    fn from_data_bytes(bytes: &[u8], position: usize, wide: bool, signed: bool) -> (Self, usize) {
         let first_byte = bytes[position];
         let mut bytes_read = 1usize;
 
-        let imm = if wide {
+        let imm = if wide && !signed {
             let second_byte = bytes[position + bytes_read];
             bytes_read += 1;
 
             Self::Imm(u16::from_le_bytes([first_byte, second_byte]))
         } else {
-            Self::Imm(first_byte as u16)
+            Self::Imm(u16::from_le_bytes([
+                first_byte,
+                if signed && mask_and_shift(first_byte, 1, 7) == 0x1 {
+                    0xFF
+                } else {
+                    0x00
+                },
+            ]))
         };
 
         (imm, bytes_read)
@@ -345,7 +394,7 @@ impl TryFrom<u8> for MemoryMode {
     }
 }
 
-struct Instruction {
+struct BinaryInstruction {
     op: Operation,
     dst: Operand,
     src: Operand,
@@ -353,7 +402,7 @@ struct Instruction {
 }
 
 // TODO: More complex than this
-impl std::fmt::Display for Instruction {
+impl std::fmt::Display for BinaryInstruction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (&self.dst, &self.src) {
             (Operand::Mem(_), Operand::Imm(_)) => {
@@ -369,6 +418,33 @@ impl std::fmt::Display for Instruction {
             _ => {
                 write!(f, "{} {}, {}", self.op, self.dst, self.src)
             }
+        }
+    }
+}
+
+struct UnaryInstruction {
+    op: Operation,
+    val: Operand,
+}
+
+// TODO: More complex than this
+impl std::fmt::Display for UnaryInstruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.op, self.val)
+    }
+}
+
+enum Instruction {
+    BI(BinaryInstruction),
+    UI(UnaryInstruction),
+}
+
+// TODO: More complex than this
+impl std::fmt::Display for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BI(inst) => inst.fmt(f),
+            Self::UI(inst) => inst.fmt(f),
         }
     }
 }
@@ -405,7 +481,10 @@ fn reg_mem_to_from_reg(bytes: &[u8], position: usize, op: Operation) -> (Instruc
         (reg_mem, reg)
     };
 
-    (Instruction { op, dst, src, wide }, bytes_read)
+    (
+        Instruction::BI(BinaryInstruction { op, dst, src, wide }),
+        bytes_read,
+    )
 }
 
 // Names are bad here
@@ -415,7 +494,7 @@ fn imm_to_reg_mem(bytes: &[u8], position: usize, op: Operation) -> (Instruction,
     let second_byte = bytes[position + bytes_read];
     bytes_read += 1;
 
-    let signed = mask_and_shift(initial_byte, 1, 1) == 0b1;
+    let signed = mask_and_shift(initial_byte, 1, 1) == 0b1 && op.can_be_signed();
     let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
 
     let mode = MemoryMode::try_from(mask_and_shift(second_byte, 2, 6))
@@ -430,22 +509,23 @@ fn imm_to_reg_mem(bytes: &[u8], position: usize, op: Operation) -> (Instruction,
     );
     bytes_read += reg_mem_bytes_read;
 
-    let (immediate, imm_bytes_read) = Operand::from_data_bytes(bytes, position + bytes_read, wide);
+    let (immediate, imm_bytes_read) =
+        Operand::from_data_bytes(bytes, position + bytes_read, wide, signed);
     bytes_read += imm_bytes_read;
 
     (
-        Instruction {
+        Instruction::BI(BinaryInstruction {
             op,
             dst: reg_mem,
             src: immediate,
             wide,
-        },
+        }),
         bytes_read,
     )
 }
 
 // Names are bad here
-fn imm_to_reg(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+fn move_imm_to_reg(bytes: &[u8], position: usize) -> (Instruction, usize) {
     let mut bytes_read = 1usize;
     let initial_byte = bytes[position];
 
@@ -455,36 +535,59 @@ fn imm_to_reg(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usi
         wide,
     ));
 
-    let (immediate, imm_bytes_read) = Operand::from_data_bytes(bytes, position + bytes_read, wide);
+    let (immediate, imm_bytes_read) =
+        Operand::from_data_bytes(bytes, position + bytes_read, wide, false);
     bytes_read += imm_bytes_read;
 
     (
-        Instruction {
-            op,
+        Instruction::BI(BinaryInstruction {
+            op: Operation::Mov,
             dst: reg,
             src: immediate,
             wide,
-        },
+        }),
         bytes_read,
     )
 }
 
 fn imm_to_reg_mem_with_subop(bytes: &[u8], position: usize) -> (Instruction, usize) {
-    // let mut bytes_read = 1usize;
-    // let initial_byte = bytes[position];
-    // let signed = mask_and_shift(initial_byte, 1, 1) == 0b1;
-    // let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+    let second_byte = bytes[position + 1];
 
-    // (
-    //     Instruction {
-    //         op,
-    //         dst: reg_mem,
-    //         src: immediate,
-    //         wide,
-    //     },
-    //     bytes_read,
-    // )
-    todo!()
+    let subop_bits = mask_and_shift(second_byte, 3, 3);
+    let op = match subop_bits {
+        0b000 => Operation::Add,
+        0b101 => Operation::Sub,
+        0b111 => Operation::Cmp,
+        _ => todo!("Other operation: {subop_bits:03b}"),
+    };
+
+    imm_to_reg_mem(bytes, position, op)
+}
+
+fn imm_to_accumulator(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+    let mut bytes_read = 1usize;
+    let initial_byte = bytes[position];
+
+    let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+    let reg = Operand::Reg(if wide {
+        Register::WR(WordRegister::Ax)
+    } else {
+        Register::BR(ByteRegister::Al)
+    });
+
+    let (immediate, imm_bytes_read) =
+        Operand::from_data_bytes(bytes, position + bytes_read, wide, false);
+    bytes_read += imm_bytes_read;
+
+    (
+        Instruction::BI(BinaryInstruction {
+            op,
+            dst: reg,
+            src: immediate,
+            wide,
+        }),
+        bytes_read,
+    )
 }
 
 fn mem_to_from_accumulator(bytes: &[u8], position: usize) -> (Instruction, usize) {
@@ -506,14 +609,22 @@ fn mem_to_from_accumulator(bytes: &[u8], position: usize) -> (Instruction, usize
     let (dst, src) = if destination { (mem, reg) } else { (reg, mem) };
 
     (
-        Instruction {
+        Instruction::BI(BinaryInstruction {
             op: Operation::Mov,
             src,
             dst,
             wide,
-        },
+        }),
         bytes_read,
     )
+}
+
+fn conditional_jmp(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+    let second_byte = bytes[position + 1];
+
+    let val = Operand::Signed8BitImm(second_byte as i8);
+
+    (Instruction::UI(UnaryInstruction { op, val }), 2)
 }
 
 fn decode_at_position(bytes: &[u8], position: usize) -> (Instruction, usize) {
@@ -525,7 +636,7 @@ fn decode_at_position(bytes: &[u8], position: usize) -> (Instruction, usize) {
     } else if mask_and_shift(initial_byte, 6, 2) == 0b101000 {
         mem_to_from_accumulator(bytes, position)
     } else if mask_and_shift(initial_byte, 4, 4) == 0b1011 {
-        imm_to_reg(bytes, position, Operation::Mov)
+        move_imm_to_reg(bytes, position)
     } else if mask_and_shift(initial_byte, 6, 2) == 0b000000 {
         reg_mem_to_from_reg(bytes, position, Operation::Add)
     } else if mask_and_shift(initial_byte, 6, 2) == 0b001010 {
@@ -535,6 +646,52 @@ fn decode_at_position(bytes: &[u8], position: usize) -> (Instruction, usize) {
     } else if mask_and_shift(initial_byte, 6, 2) == 0b100000 {
         // Can figure out the operation from the sub-opcode
         imm_to_reg_mem_with_subop(bytes, position)
+    } else if mask_and_shift(initial_byte, 7, 1) == 0b0000010 {
+        imm_to_accumulator(bytes, position, Operation::Add)
+    } else if mask_and_shift(initial_byte, 7, 1) == 0b0010110 {
+        imm_to_accumulator(bytes, position, Operation::Sub)
+    } else if mask_and_shift(initial_byte, 7, 1) == 0b0011110 {
+        imm_to_accumulator(bytes, position, Operation::Cmp)
+    } else if initial_byte == 0b01110101 {
+        conditional_jmp(bytes, position, Operation::Jnz)
+    } else if initial_byte == 0b01110100 {
+        conditional_jmp(bytes, position, Operation::Je)
+    } else if initial_byte == 0b01111100 {
+        conditional_jmp(bytes, position, Operation::Jl)
+    } else if initial_byte == 0b01111110 {
+        conditional_jmp(bytes, position, Operation::Jle)
+    } else if initial_byte == 0b01110010 {
+        conditional_jmp(bytes, position, Operation::Jb)
+    } else if initial_byte == 0b01110110 {
+        conditional_jmp(bytes, position, Operation::Jbe)
+    } else if initial_byte == 0b01111010 {
+        conditional_jmp(bytes, position, Operation::Jp)
+    } else if initial_byte == 0b01110000 {
+        conditional_jmp(bytes, position, Operation::Jo)
+    } else if initial_byte == 0b01111000 {
+        conditional_jmp(bytes, position, Operation::Js)
+    } else if initial_byte == 0b01111101 {
+        conditional_jmp(bytes, position, Operation::Jnl)
+    } else if initial_byte == 0b01111111 {
+        conditional_jmp(bytes, position, Operation::Jg)
+    } else if initial_byte == 0b01110011 {
+        conditional_jmp(bytes, position, Operation::Jnb)
+    } else if initial_byte == 0b01110111 {
+        conditional_jmp(bytes, position, Operation::Ja)
+    } else if initial_byte == 0b01111011 {
+        conditional_jmp(bytes, position, Operation::Jnp)
+    } else if initial_byte == 0b01110001 {
+        conditional_jmp(bytes, position, Operation::Jno)
+    } else if initial_byte == 0b01111001 {
+        conditional_jmp(bytes, position, Operation::Jns)
+    } else if initial_byte == 0b11100010 {
+        conditional_jmp(bytes, position, Operation::Loop)
+    } else if initial_byte == 0b11100001 {
+        conditional_jmp(bytes, position, Operation::Loopz)
+    } else if initial_byte == 0b11100000 {
+        conditional_jmp(bytes, position, Operation::Loopnz)
+    } else if initial_byte == 0b11100011 {
+        conditional_jmp(bytes, position, Operation::Jcxz)
     } else {
         todo!("{:08b}", bytes[position])
     }
