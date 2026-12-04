@@ -1,7 +1,6 @@
-use modular_bitfield::prelude::*;
 use std::env;
 use std::fs::File;
-use std::io::{self, BufReader, Bytes, Read};
+use std::io::{self, BufReader, Read};
 use std::process;
 
 static EFFECTIVE_ADDR_FIELD_ENCODING: [&str; 8] = [
@@ -20,248 +19,524 @@ fn get_reg_field_encoding(wide: bool, reg: u8) -> &'static str {
     REG_FIELD_ENCODING[wide as usize][reg as usize]
 }
 
-#[bitfield]
-#[derive(Debug, PartialEq)]
-struct MovRegMem {
-    // Byte 0
-    pub w: bool,
-    pub d: bool,
-    #[skip]
-    _opcode: B6,
-    // Byte 1
-    pub reg_mem: B3,
-    pub reg: B3,
-    pub mode: B2,
-    // Byte 2
-    pub disp_lo: u8,
-    // Byte 3
-    pub disp_hi: u8,
+// Want to produce instructions
+
+enum Operation {
+    Mov,
+    Add,
+    Sub,
+    Cmp,
 }
 
-fn num_bytes_dispersion(mode: u8, reg_mem: u8) -> usize {
-    match mode {
-        0b00 => {
-            if reg_mem == 0b110 {
-                2
-            } else {
-                0
-            }
-        }
-        0b01 => 1,
-        0b10 => 2,
-        0b11 => 0,
-        _ => todo!(),
-    }
-}
-
-fn get_dispersion_value(wide: bool, disp_lo: u8, disp_hi: u8) -> u16 {
-    if !wide && ((disp_lo >> 7) & 1) == 1 {
-        // Special sign extend
-        u16::from_le_bytes([disp_lo, 0xFF])
-    } else {
-        u16::from_le_bytes([disp_lo, disp_hi])
-    }
-}
-
-impl MovRegMem {
-    pub const OPCODE: u8 = 0b100010;
-
-    pub fn from_header_bytes(bytes: [u8; 2]) -> Self {
-        Self::from_bytes([bytes[0], bytes[1], 0, 0])
-    }
-
-    pub fn to_string(&self) -> String {
-        let reg = self.reg_decode();
-        let reg_mem = self.reg_mem_decode();
-        let (src, dest) = if self.d() {
-            (reg_mem, reg)
-        } else {
-            (reg, reg_mem)
+impl std::fmt::Display for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let string = match self {
+            Self::Mov => "mov",
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Cmp => "cmp",
         };
-        format!("mov {}, {}\t;MovRegMem", dest, src)
+        write!(f, "{string}")
     }
+}
 
-    fn num_bytes_dispersion(&self) -> usize {
-        num_bytes_dispersion(self.mode(), self.reg_mem())
+#[repr(u8)]
+enum WordRegister {
+    Ax = 0b000,
+    Cx = 0b001,
+    Dx = 0b010,
+    Bx = 0b011,
+    Sp = 0b100,
+    Bp = 0b101,
+    Si = 0b110,
+    Di = 0b111,
+}
+
+impl std::fmt::Display for WordRegister {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let string = match self {
+            Self::Ax => "ax",
+            Self::Cx => "cx",
+            Self::Dx => "dx",
+            Self::Bx => "bx",
+            Self::Sp => "sp",
+            Self::Bp => "bp",
+            Self::Si => "si",
+            Self::Di => "di",
+        };
+        write!(f, "{string}")
     }
+}
 
-    fn reg_decode(&self) -> String {
-        get_reg_field_encoding(self.w(), self.reg()).into()
+impl TryFrom<u8> for WordRegister {
+    // FIXME: Proper error support
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            val if val == Self::Ax as u8 => Ok(Self::Ax),
+            val if val == Self::Cx as u8 => Ok(Self::Cx),
+            val if val == Self::Dx as u8 => Ok(Self::Dx),
+            val if val == Self::Bx as u8 => Ok(Self::Bx),
+            val if val == Self::Sp as u8 => Ok(Self::Sp),
+            val if val == Self::Bp as u8 => Ok(Self::Bp),
+            val if val == Self::Si as u8 => Ok(Self::Si),
+            val if val == Self::Di as u8 => Ok(Self::Di),
+            val => Err(val),
+        }
     }
+}
 
-    fn get_dispersion_value(&self) -> u16 {
-        if self.mode() == 0b10 || (self.mode() == 0b00 && self.reg_mem() == 0b110) {
-            // 16 bits for disp
-            u16::from_le_bytes([self.disp_lo(), self.disp_hi()])
+#[repr(u8)]
+enum ByteRegister {
+    Al = 0b000,
+    Cl = 0b001,
+    Dl = 0b010,
+    Bl = 0b011,
+    Ah = 0b100,
+    Ch = 0b101,
+    Dh = 0b110,
+    Bh = 0b111,
+}
+
+impl TryFrom<u8> for ByteRegister {
+    // FIXME: Proper error support
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            val if val == Self::Al as u8 => Ok(Self::Al),
+            val if val == Self::Cl as u8 => Ok(Self::Cl),
+            val if val == Self::Dl as u8 => Ok(Self::Dl),
+            val if val == Self::Bl as u8 => Ok(Self::Bl),
+            val if val == Self::Ah as u8 => Ok(Self::Ah),
+            val if val == Self::Ch as u8 => Ok(Self::Ch),
+            val if val == Self::Dh as u8 => Ok(Self::Dh),
+            val if val == Self::Bh as u8 => Ok(Self::Bh),
+            val => Err(val),
+        }
+    }
+}
+
+impl std::fmt::Display for ByteRegister {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let string = match self {
+            Self::Al => "al",
+            Self::Cl => "cl",
+            Self::Dl => "dl",
+            Self::Bl => "bl",
+            Self::Ah => "ah",
+            Self::Ch => "ch",
+            Self::Dh => "dh",
+            Self::Bh => "bh",
+        };
+        write!(f, "{string}")
+    }
+}
+
+enum Register {
+    WR(WordRegister),
+    BR(ByteRegister),
+}
+
+impl std::fmt::Display for Register {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WR(reg) => reg.fmt(f),
+            Self::BR(reg) => reg.fmt(f),
+        }
+    }
+}
+
+impl Register {
+    fn from_bits(value: u8, wide: bool) -> Self {
+        if wide {
+            Self::WR(WordRegister::try_from(value).expect("TODO Handle errors"))
         } else {
-            // 8 bits or fewer
-            u16::from_le_bytes([
-                self.disp_lo(),
-                if (self.disp_lo() & 0x80) == 0x80 {
-                    0xFF
-                } else {
-                    0
-                },
-            ])
+            Self::BR(ByteRegister::try_from(value).expect("TODO Handle errors"))
         }
     }
+}
 
-    fn reg_mem_decode(&self) -> String {
-        match self.mode() {
-            0b00 => {
-                if self.reg_mem() == 0b110 {
-                    format!("[{}]", self.get_dispersion_value(),)
+const MEM_MODE_DIRECT_ADDRESS_BITS: u8 = 0b110;
+
+#[repr(u8)]
+enum EffectiveAddressReg {
+    BxSi = 0b000,
+    BxDi = 0b001,
+    BpSi = 0b010,
+    BpDi = 0b011,
+    Si = 0b100,
+    Di = 0b101,
+    Bp = 0b110,
+    Bx = 0b111,
+}
+
+impl std::fmt::Display for EffectiveAddressReg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let string = match self {
+            Self::BxSi => "bx + si",
+            Self::BxDi => "bx + di",
+            Self::BpSi => "bp + si",
+            Self::BpDi => "bp + di",
+            Self::Si => "si",
+            Self::Di => "di",
+            Self::Bp => "bp",
+            Self::Bx => "bx",
+        };
+        write!(f, "{string}")
+    }
+}
+
+impl TryFrom<u8> for EffectiveAddressReg {
+    // FIXME: Proper error support
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            val if val == Self::BxSi as u8 => Ok(Self::BxSi),
+            val if val == Self::BxDi as u8 => Ok(Self::BxDi),
+            val if val == Self::BpSi as u8 => Ok(Self::BpSi),
+            val if val == Self::BpDi as u8 => Ok(Self::BpDi),
+            val if val == Self::Si as u8 => Ok(Self::Si),
+            val if val == Self::Di as u8 => Ok(Self::Di),
+            val if val == Self::Bp as u8 => Ok(Self::Bp),
+            val if val == Self::Bx as u8 => Ok(Self::Bx),
+            val => Err(val),
+        }
+    }
+}
+
+enum MemoryLocation {
+    DirectAddress(u16),
+    RegOffset0BitDisp(EffectiveAddressReg),
+    RegOffset8BitDisp(EffectiveAddressReg, u8),
+    RegOffset16BitDisp(EffectiveAddressReg, u16),
+}
+
+impl std::fmt::Display for MemoryLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DirectAddress(addr) => write!(f, "[{addr}]"),
+            Self::RegOffset0BitDisp(reg) => write!(f, "[{reg}]"),
+            Self::RegOffset8BitDisp(reg, addr) => {
+                if mask_and_shift(*addr, 1, 7) == 0x1 {
+                    write!(f, "[{reg} + {}]", u16::from_le_bytes([*addr, 0xFF]))
                 } else {
-                    format!(
-                        "[{}]",
-                        EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize]
+                    write!(f, "[{reg} + {addr}]")
+                }
+            }
+            Self::RegOffset16BitDisp(reg, addr) => write!(f, "[{reg} + {addr}]"),
+        }
+    }
+}
+
+fn get_u16_from_stream(bytes: &[u8], position: usize) -> u16 {
+    let lo_bits = bytes[position];
+    let hi_bits = bytes[position + 1];
+    u16::from_le_bytes([lo_bits, hi_bits])
+}
+
+impl MemoryLocation {
+    fn from_bits(value: u8, mode: MemoryMode, bytes: &[u8], position: usize) -> (Self, usize) {
+        match mode {
+            MemoryMode::MemMode0Bit => {
+                if value == MEM_MODE_DIRECT_ADDRESS_BITS {
+                    (Self::DirectAddress(get_u16_from_stream(bytes, position)), 2)
+                } else {
+                    (
+                        Self::RegOffset0BitDisp(
+                            EffectiveAddressReg::try_from(value).expect("TODO Handle"),
+                        ),
+                        0,
                     )
                 }
             }
-            0b10 | 0b01 => format!(
-                "[{} + {}]",
-                EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize],
-                self.get_dispersion_value(),
+            MemoryMode::MemMode8Bit => (
+                Self::RegOffset8BitDisp(
+                    EffectiveAddressReg::try_from(value).expect("TODO Handle"),
+                    bytes[position],
+                ),
+                1,
             ),
-            0b11 => get_reg_field_encoding(self.w(), self.reg_mem()).into(),
-            _ => panic!("Impossible"),
+            MemoryMode::MemMode16Bit => (
+                Self::RegOffset16BitDisp(
+                    EffectiveAddressReg::try_from(value).expect("TODO Handle"),
+                    get_u16_from_stream(bytes, position),
+                ),
+                2,
+            ),
+            MemoryMode::RegMode => panic!("Not possible, TODO handle error"),
         }
     }
 }
 
-#[bitfield]
-#[derive(Debug, PartialEq)]
-struct MovImmRegMem {
-    // Byte 0
-    pub w: bool,
-    #[skip]
-    _opcode: B7,
-    // Byte 1
-    pub reg_mem: B3,
-    #[skip]
-    _reserved: B3,
-    pub mode: B2,
-    // Bytes 2-5
-    pub disp_lo: u8,
-    pub disp_hi: u8,
-    pub data_lo: u8,
-    pub data_hi: u8,
+enum Operand {
+    Reg(Register),
+    Mem(MemoryLocation),
+    Imm(u16),
 }
 
-impl MovImmRegMem {
-    pub const OPCODE: u8 = 0b1100011;
-
-    pub fn from_header_bytes(bytes: [u8; 2]) -> Self {
-        Self::from_bytes([bytes[0], bytes[1], 0, 0, 0, 0])
+impl std::fmt::Display for Operand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reg(reg) => reg.fmt(f),
+            Self::Mem(mem) => mem.fmt(f),
+            Self::Imm(value) => write!(f, "{value}"),
+        }
     }
+}
 
-    fn num_bytes_dispersion(&self) -> usize {
-        num_bytes_dispersion(self.mode(), self.reg_mem())
-    }
-
-    fn num_bytes_data(&self) -> usize {
-        1 + if self.w() { 1 } else { 0 }
-    }
-
-    fn get_dispersion_value(&self) -> u16 {
-        get_dispersion_value(self.w(), self.disp_lo(), self.disp_hi())
-    }
-
-    fn reg_mem_decode(&self) -> String {
-        match self.mode() {
-            0b00 => {
-                if self.reg_mem() == 0b110 {
-                    format!("[{}]", self.get_dispersion_value(),)
-                } else {
-                    format!(
-                        "[{}]",
-                        EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize]
-                    )
-                }
+impl Operand {
+    fn decode_reg_mem(
+        mode: MemoryMode,
+        wide: bool,
+        reg_mem: u8,
+        bytes: &[u8],
+        position: usize,
+    ) -> (Self, usize) {
+        match mode {
+            MemoryMode::MemMode0Bit | MemoryMode::MemMode8Bit | MemoryMode::MemMode16Bit => {
+                let (mem_location, bytes_read) =
+                    MemoryLocation::from_bits(reg_mem, mode, bytes, position);
+                (Self::Mem(mem_location), bytes_read)
             }
-            0b10 | 0b01 => format!(
-                "[{} + {}]",
-                EFFECTIVE_ADDR_FIELD_ENCODING[self.reg_mem() as usize],
-                self.get_dispersion_value(),
-            ),
-            0b11 => get_reg_field_encoding(self.w(), self.reg_mem()).into(),
-            _ => panic!("Impossible"),
+            MemoryMode::RegMode => (Self::Reg(Register::from_bits(reg_mem, wide)), 0),
         }
     }
 
-    pub fn to_string(&self) -> String {
-        format!(
-            "mov {}, {}{}\t;MovImmRegMem",
-            self.reg_mem_decode(),
-            if self.mode() == 0b00 || self.mode() == 0b01 || self.mode() == 0b10 {
-                if self.w() { "word " } else { "byte " }
-            } else {
-                ""
-            },
-            u16::from_le_bytes([self.data_lo(), self.data_hi()]),
-        )
+    fn from_data_bytes(bytes: &[u8], position: usize, wide: bool) -> (Self, usize) {
+        let first_byte = bytes[position];
+        let mut bytes_read = 1usize;
+
+        let imm = if wide {
+            let second_byte = bytes[position + bytes_read];
+            bytes_read += 1;
+
+            Self::Imm(u16::from_le_bytes([first_byte, second_byte]))
+        } else {
+            Self::Imm(first_byte as u16)
+        };
+
+        (imm, bytes_read)
     }
 }
 
-#[bitfield]
-#[derive(Debug, PartialEq)]
-struct MovImmReg {
-    // Byte 0
-    pub reg: B3,
-    pub w: bool,
-    #[skip]
-    _opcode: B4,
-    // Bytes 1-2
-    pub data_lo: u8,
-    pub data_hi: u8,
+#[repr(u8)]
+enum MemoryMode {
+    MemMode0Bit = 0b00,
+    MemMode8Bit = 0b01,
+    MemMode16Bit = 0b10,
+    RegMode = 0b11,
 }
 
-impl MovImmReg {
-    pub const OPCODE: u8 = 0b1011;
+impl TryFrom<u8> for MemoryMode {
+    // FIXME: Proper error support
+    type Error = u8;
 
-    pub fn from_header_byte(byte: u8) -> Self {
-        Self::from_bytes([byte, 0, 0])
-    }
-
-    fn num_bytes_data(&self) -> usize {
-        1 + if self.w() { 1 } else { 0 }
-    }
-
-    fn to_string(&self) -> String {
-        format!(
-            "mov {}, {}\t;MovImmReg",
-            self.dest_decode(),
-            u16::from_le_bytes([self.data_lo(), self.data_hi()])
-        )
-    }
-
-    fn dest_decode(&self) -> &'static str {
-        get_reg_field_encoding(self.w(), self.reg())
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            val if val == Self::MemMode0Bit as u8 => Ok(Self::MemMode0Bit),
+            val if val == Self::MemMode8Bit as u8 => Ok(Self::MemMode8Bit),
+            val if val == Self::MemMode16Bit as u8 => Ok(Self::MemMode16Bit),
+            val if val == Self::RegMode as u8 => Ok(Self::RegMode),
+            val => Err(val),
+        }
     }
 }
 
-#[allow(dead_code)]
-#[bitfield]
-#[derive(Debug, PartialEq)]
-struct MovAccToFromMem {
-    // Byte 0
-    pub w: bool,
-    pub d: bool,
-    #[skip]
-    _opcode: B6,
-    // Bytes 1-2
-    pub addr_lo: u8,
-    pub addr_hi: u8,
+struct Instruction {
+    op: Operation,
+    dst: Operand,
+    src: Operand,
+    wide: bool,
 }
 
-impl MovAccToFromMem {
-    pub const OPCODE: u8 = 0b101000;
+// TODO: More complex than this
+impl std::fmt::Display for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.dst, &self.src) {
+            (Operand::Mem(_), Operand::Imm(_)) => {
+                write!(
+                    f,
+                    "{} {} {}, {}",
+                    self.op,
+                    if self.wide { "word" } else { "byte" },
+                    self.dst,
+                    self.src
+                )
+            }
+            _ => {
+                write!(f, "{} {}, {}", self.op, self.dst, self.src)
+            }
+        }
+    }
+}
 
-    pub fn to_string(&self) -> String {
-        let acc = (if self.w() { "ax" } else { "al" }).into();
-        let mem = format!("[{}]", u16::from_le_bytes([self.addr_lo(), self.addr_hi()]),);
-        let (src, dest) = if self.d() { (acc, mem) } else { (mem, acc) };
-        format!("mov {}, {}\t;MovAccToFromMem", dest, src)
+fn mask_and_shift(byte: u8, width: usize, lowest_bit_index: usize) -> u8 {
+    (byte >> lowest_bit_index) & ((1 << width) - 1)
+}
+
+fn reg_mem_to_from_reg(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+    let mut bytes_read = 1usize;
+    let initial_byte = bytes[position];
+    let destination = mask_and_shift(initial_byte, 1, 1) == 0b1;
+    let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+
+    // TODO: Bounds check
+    let second_byte = bytes[position + bytes_read];
+    bytes_read += 1;
+    let mode = MemoryMode::try_from(mask_and_shift(second_byte, 2, 6))
+        .expect("Shouldn't fail, support error handling later");
+    let reg = Operand::Reg(Register::from_bits(mask_and_shift(second_byte, 3, 3), wide));
+    let (reg_mem, reg_mem_bytes_read) = Operand::decode_reg_mem(
+        mode,
+        wide,
+        mask_and_shift(second_byte, 3, 0),
+        bytes,
+        position + bytes_read,
+    );
+
+    bytes_read += reg_mem_bytes_read;
+
+    let (dst, src) = if destination {
+        (reg, reg_mem)
+    } else {
+        (reg_mem, reg)
+    };
+
+    (Instruction { op, dst, src, wide }, bytes_read)
+}
+
+// Names are bad here
+fn imm_to_reg_mem(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+    let mut bytes_read = 1usize;
+    let initial_byte = bytes[position];
+    let second_byte = bytes[position + bytes_read];
+    bytes_read += 1;
+
+    let signed = mask_and_shift(initial_byte, 1, 1) == 0b1;
+    let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+
+    let mode = MemoryMode::try_from(mask_and_shift(second_byte, 2, 6))
+        .expect("Shouldn't fail, support error handling later");
+
+    let (reg_mem, reg_mem_bytes_read) = Operand::decode_reg_mem(
+        mode,
+        wide,
+        mask_and_shift(second_byte, 3, 0),
+        bytes,
+        position + bytes_read,
+    );
+    bytes_read += reg_mem_bytes_read;
+
+    let (immediate, imm_bytes_read) = Operand::from_data_bytes(bytes, position + bytes_read, wide);
+    bytes_read += imm_bytes_read;
+
+    (
+        Instruction {
+            op,
+            dst: reg_mem,
+            src: immediate,
+            wide,
+        },
+        bytes_read,
+    )
+}
+
+// Names are bad here
+fn imm_to_reg(bytes: &[u8], position: usize, op: Operation) -> (Instruction, usize) {
+    let mut bytes_read = 1usize;
+    let initial_byte = bytes[position];
+
+    let wide = mask_and_shift(initial_byte, 1, 3) == 0b1;
+    let reg = Operand::Reg(Register::from_bits(
+        mask_and_shift(initial_byte, 3, 0),
+        wide,
+    ));
+
+    let (immediate, imm_bytes_read) = Operand::from_data_bytes(bytes, position + bytes_read, wide);
+    bytes_read += imm_bytes_read;
+
+    (
+        Instruction {
+            op,
+            dst: reg,
+            src: immediate,
+            wide,
+        },
+        bytes_read,
+    )
+}
+
+fn imm_to_reg_mem_with_subop(bytes: &[u8], position: usize) -> (Instruction, usize) {
+    // let mut bytes_read = 1usize;
+    // let initial_byte = bytes[position];
+    // let signed = mask_and_shift(initial_byte, 1, 1) == 0b1;
+    // let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+
+    // (
+    //     Instruction {
+    //         op,
+    //         dst: reg_mem,
+    //         src: immediate,
+    //         wide,
+    //     },
+    //     bytes_read,
+    // )
+    todo!()
+}
+
+fn mem_to_from_accumulator(bytes: &[u8], position: usize) -> (Instruction, usize) {
+    let mut bytes_read = 1usize;
+    let initial_byte = bytes[position];
+    let destination = mask_and_shift(initial_byte, 1, 1) == 0b1;
+    let wide = mask_and_shift(initial_byte, 1, 0) == 0b1;
+
+    let addr = get_u16_from_stream(bytes, position + bytes_read);
+    bytes_read += 2;
+
+    let reg = Operand::Reg(if wide {
+        Register::WR(WordRegister::Ax)
+    } else {
+        Register::BR(ByteRegister::Al)
+    });
+    let mem = Operand::Mem(MemoryLocation::DirectAddress(addr));
+
+    let (dst, src) = if destination { (mem, reg) } else { (reg, mem) };
+
+    (
+        Instruction {
+            op: Operation::Mov,
+            src,
+            dst,
+            wide,
+        },
+        bytes_read,
+    )
+}
+
+fn decode_at_position(bytes: &[u8], position: usize) -> (Instruction, usize) {
+    let initial_byte = bytes[position];
+    if mask_and_shift(initial_byte, 6, 2) == 0b100010 {
+        reg_mem_to_from_reg(bytes, position, Operation::Mov)
+    } else if mask_and_shift(initial_byte, 7, 1) == 0b1100011 {
+        imm_to_reg_mem(bytes, position, Operation::Mov)
+    } else if mask_and_shift(initial_byte, 6, 2) == 0b101000 {
+        mem_to_from_accumulator(bytes, position)
+    } else if mask_and_shift(initial_byte, 4, 4) == 0b1011 {
+        imm_to_reg(bytes, position, Operation::Mov)
+    } else if mask_and_shift(initial_byte, 6, 2) == 0b000000 {
+        reg_mem_to_from_reg(bytes, position, Operation::Add)
+    } else if mask_and_shift(initial_byte, 6, 2) == 0b001010 {
+        reg_mem_to_from_reg(bytes, position, Operation::Sub)
+    } else if mask_and_shift(initial_byte, 6, 2) == 0b001110 {
+        reg_mem_to_from_reg(bytes, position, Operation::Cmp)
+    } else if mask_and_shift(initial_byte, 6, 2) == 0b100000 {
+        // Can figure out the operation from the sub-opcode
+        imm_to_reg_mem_with_subop(bytes, position)
+    } else {
+        todo!("{:08b}", bytes[position])
     }
 }
 
@@ -271,86 +546,21 @@ fn main() -> io::Result<()> {
         process::exit(1);
     });
 
-    let file = File::open(&filename)?;
-    let reader = BufReader::new(file);
+    let bytes = std::fs::read(filename)?;
 
-    let mut byte_stream = reader.bytes();
-
-    let expect_next_byte = |byte_stream: &mut Bytes<BufReader<File>>| {
-        byte_stream.next().ok_or(io::ErrorKind::NotFound)
-    };
+    let mut position = 0usize;
 
     println!("bits 16");
 
-    let matches_opcode = |byte: u8, opcode: u8| (byte >> (8 - opcode.bit_width())) == opcode;
+    while position < bytes.len() {
+        let (inst, bytes_read) = decode_at_position(&bytes, position);
 
-    while let Some(Ok(byte)) = byte_stream.next() {
-        if matches_opcode(byte, MovRegMem::OPCODE) {
-            let second_byte = expect_next_byte(&mut byte_stream)??;
-            let mut mov = MovRegMem::from_header_bytes([byte, second_byte]);
+        println!(
+            "{inst}\t; Read {bytes_read} bytes : {:X?}",
+            &bytes[position..position + bytes_read]
+        );
 
-            // Really messy, just make progress
-            let num_dispersion_bytes = mov.num_bytes_dispersion();
-            if num_dispersion_bytes > 0 {
-                let third_byte = expect_next_byte(&mut byte_stream)??;
-                mov.set_disp_lo(third_byte);
-                if num_dispersion_bytes > 1 {
-                    let forth_byte = expect_next_byte(&mut byte_stream)??;
-                    mov.set_disp_hi(forth_byte);
-                }
-            }
-
-            println!("{}", mov.to_string());
-        } else if matches_opcode(byte, MovImmRegMem::OPCODE) {
-            let second_byte = expect_next_byte(&mut byte_stream)??;
-            let mut mov = MovImmRegMem::from_header_bytes([byte, second_byte]);
-
-            // Really messy, just make progress
-            let num_dispersion_bytes = mov.num_bytes_dispersion();
-            if num_dispersion_bytes > 0 {
-                let third_byte = expect_next_byte(&mut byte_stream)??;
-                mov.set_disp_lo(third_byte);
-                if num_dispersion_bytes > 1 {
-                    let forth_byte = expect_next_byte(&mut byte_stream)??;
-                    mov.set_disp_hi(forth_byte);
-                }
-            }
-
-            let num_data_bytes = mov.num_bytes_data();
-            if num_data_bytes > 0 {
-                let third_byte = expect_next_byte(&mut byte_stream)??;
-                mov.set_data_lo(third_byte);
-                if num_data_bytes > 1 {
-                    let forth_byte = expect_next_byte(&mut byte_stream)??;
-                    mov.set_data_hi(forth_byte);
-                }
-            }
-
-            println!("{}", mov.to_string());
-        } else if matches_opcode(byte, MovImmReg::OPCODE) {
-            let mut mov = MovImmReg::from_header_byte(byte);
-
-            let num_data_bytes = mov.num_bytes_data();
-            if num_data_bytes > 0 {
-                let third_byte = expect_next_byte(&mut byte_stream)??;
-                mov.set_data_lo(third_byte);
-                if num_data_bytes > 1 {
-                    let forth_byte = expect_next_byte(&mut byte_stream)??;
-                    mov.set_data_hi(forth_byte);
-                }
-            }
-            println!("{}", mov.to_string());
-        } else if matches_opcode(byte, MovAccToFromMem::OPCODE) {
-            let mov = MovAccToFromMem::from_bytes([
-                byte,
-                expect_next_byte(&mut byte_stream)??,
-                expect_next_byte(&mut byte_stream)??,
-            ]);
-            println!("{}", mov.to_string());
-        } else {
-            eprintln!("Unknown header byte: {:08b}", byte);
-            process::exit(1);
-        }
+        position += bytes_read;
     }
 
     Ok(())
