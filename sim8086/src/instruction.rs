@@ -189,6 +189,11 @@ pub enum Operand {
     Imm(u16),
     /// Jump displacement, relative to the address of the *next* instruction.
     Rel(i16),
+    /// Absolute far address for direct inter-segment `call`/`jmp`, printed `segment:offset`.
+    Far {
+        segment: u16,
+        offset: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,75 +208,64 @@ impl Width {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Op {
-    Mov,
+/// Declares `Op` and its mnemonics from one list, so the two can't drift apart.
+macro_rules! ops {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Op {
+            $($variant),*
+        }
+
+        impl Op {
+            pub fn mnemonic(self) -> &'static str {
+                match self {
+                    $(Op::$variant => $name),*
+                }
+            }
+        }
+    };
+}
+
+ops! {
+    // Data transfer
+    Mov => "mov", Push => "push", Pop => "pop", Xchg => "xchg", In => "in", Out => "out",
+    Xlat => "xlat", Lea => "lea", Lds => "lds", Les => "les",
+    Lahf => "lahf", Sahf => "sahf", Pushf => "pushf", Popf => "popf",
     // The 8 ALU operations, in encoding order (see decode::ALU)
-    Add,
-    Or,
-    Adc,
-    Sbb,
-    And,
-    Sub,
-    Xor,
-    Cmp,
+    Add => "add", Or => "or", Adc => "adc", Sbb => "sbb",
+    And => "and", Sub => "sub", Xor => "xor", Cmp => "cmp",
+    // Other arithmetic and logic
+    Inc => "inc", Dec => "dec", Neg => "neg", Not => "not", Test => "test",
+    Mul => "mul", Imul => "imul", Div => "div", Idiv => "idiv",
+    Aaa => "aaa", Daa => "daa", Aas => "aas", Das => "das", Aam => "aam", Aad => "aad",
+    Cbw => "cbw", Cwd => "cwd",
+    // Shifts and rotates, in encoding order (see decode::SHIFT)
+    Rol => "rol", Ror => "ror", Rcl => "rcl", Rcr => "rcr", Shl => "shl", Shr => "shr", Sar => "sar",
+    // String operations (printed with a b/w suffix)
+    Movs => "movs", Cmps => "cmps", Scas => "scas", Lods => "lods", Stos => "stos",
+    // Control transfer
+    Call => "call", Jmp => "jmp", Ret => "ret", Retf => "retf",
+    Int => "int", Int3 => "int3", Into => "into", Iret => "iret",
     // Conditional jumps, in encoding order 0x70..=0x7F (see decode::JCC)
-    Jo,
-    Jno,
-    Jb,
-    Jnb,
-    Je,
-    Jne,
-    Jbe,
-    Ja,
-    Js,
-    Jns,
-    Jp,
-    Jnp,
-    Jl,
-    Jnl,
-    Jle,
-    Jg,
+    Jo => "jo", Jno => "jno", Jb => "jb", Jnb => "jnb", Je => "je", Jne => "jne", Jbe => "jbe", Ja => "ja",
+    Js => "js", Jns => "jns", Jp => "jp", Jnp => "jnp", Jl => "jl", Jnl => "jnl", Jle => "jle", Jg => "jg",
     // 0xE0..=0xE3
-    Loopnz,
-    Loopz,
-    Loop,
-    Jcxz,
+    Loopnz => "loopnz", Loopz => "loopz", Loop => "loop", Jcxz => "jcxz",
+    // Processor control
+    Clc => "clc", Cmc => "cmc", Stc => "stc", Cld => "cld", Std => "std",
+    Cli => "cli", Sti => "sti", Hlt => "hlt", Wait => "wait",
 }
 
 impl Op {
-    pub fn mnemonic(self) -> &'static str {
-        match self {
-            Op::Mov => "mov",
-            Op::Add => "add",
-            Op::Or => "or",
-            Op::Adc => "adc",
-            Op::Sbb => "sbb",
-            Op::And => "and",
-            Op::Sub => "sub",
-            Op::Xor => "xor",
-            Op::Cmp => "cmp",
-            Op::Jo => "jo",
-            Op::Jno => "jno",
-            Op::Jb => "jb",
-            Op::Jnb => "jnb",
-            Op::Je => "je",
-            Op::Jne => "jne",
-            Op::Jbe => "jbe",
-            Op::Ja => "ja",
-            Op::Js => "js",
-            Op::Jns => "jns",
-            Op::Jp => "jp",
-            Op::Jnp => "jnp",
-            Op::Jl => "jl",
-            Op::Jnl => "jnl",
-            Op::Jle => "jle",
-            Op::Jg => "jg",
-            Op::Loopnz => "loopnz",
-            Op::Loopz => "loopz",
-            Op::Loop => "loop",
-            Op::Jcxz => "jcxz",
-        }
+    fn is_shift(self) -> bool {
+        matches!(
+            self,
+            Op::Rol | Op::Ror | Op::Rcl | Op::Rcr | Op::Shl | Op::Shr | Op::Sar
+        )
+    }
+
+    fn is_string(self) -> bool {
+        matches!(self, Op::Movs | Op::Cmps | Op::Scas | Op::Lods | Op::Stos)
     }
 }
 
@@ -281,9 +275,26 @@ impl fmt::Display for Op {
     }
 }
 
+/// F3 / F2. For movs/lods/stos they both just mean "repeat"; for cmps/scas, F3 repeats
+/// while equal and F2 while not equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rep {
+    Rep,
+    Repne,
+}
+
+/// Prefix bytes that came before the opcode. They count towards the instruction's size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Prefixes {
+    pub lock: bool,
+    pub rep: Option<Rep>,
+    /// Segment override (`es:`, `cs:`, ...), applied to the memory operand.
+    pub segment: Option<Register>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instruction {
-    /// Offset of the first byte of this instruction in the program.
+    /// Offset of the first byte of this instruction (prefixes included) in the program.
     pub address: usize,
     /// Number of bytes it was encoded in. `address + size` is where the next one starts.
     pub size: usize,
@@ -292,10 +303,13 @@ pub struct Instruction {
     pub operands: [Operand; 2],
     /// Operand size. Only printed when no register operand already implies it.
     pub width: Width,
+    /// Inter-segment `call`/`jmp` through memory (FF /3, FF /5): loads both IP and CS.
+    pub far: bool,
+    pub prefixes: Prefixes,
 }
 
 impl Instruction {
-    /// An instruction with no address/size yet; `decode` fills those in.
+    /// An instruction with no address/size/prefixes yet; `decode` fills those in.
     pub fn new(op: Op, operands: [Operand; 2], width: Width) -> Self {
         Self {
             address: 0,
@@ -303,13 +317,25 @@ impl Instruction {
             op,
             operands,
             width,
+            far: false,
+            prefixes: Prefixes::default(),
         }
     }
 
+    pub fn op0(op: Op) -> Self {
+        Self::new(op, [Operand::None, Operand::None], Width::Word)
+    }
+
+    pub fn op1(op: Op, operand: Operand, width: Width) -> Self {
+        Self::new(op, [operand, Operand::None], width)
+    }
+
     /// NASM needs `byte`/`word` when an operand is memory and no register tells it the size.
+    /// A shift's `cl` is only the count, so it doesn't count as telling the size.
     fn needs_size(&self) -> bool {
         let has = |pred: fn(&Operand) -> bool| self.operands.iter().any(pred);
-        has(|o| matches!(o, Operand::Mem(_))) && !has(|o| matches!(o, Operand::Reg(_)))
+        has(|o| matches!(o, Operand::Mem(_)))
+            && (self.op.is_shift() || !has(|o| matches!(o, Operand::Reg(_))))
     }
 
     fn fmt_operand(&self, operand: &Operand, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -317,11 +343,16 @@ impl Instruction {
             Operand::None => Ok(()),
             Operand::Reg(reg) => write!(f, "{reg}"),
             Operand::Mem(mem) => {
-                if self.needs_size() {
+                if self.far {
+                    f.write_str("far ")?;
+                } else if self.needs_size() {
                     match self.width {
                         Width::Byte => f.write_str("byte ")?,
                         Width::Word => f.write_str("word ")?,
                     }
+                }
+                if let Some(segment) = self.prefixes.segment {
+                    write!(f, "{segment}:")?;
                 }
                 write!(f, "{mem}")
             }
@@ -332,13 +363,30 @@ impl Instruction {
                 let offset = self.size as i32 + *rel as i32;
                 write!(f, "${offset:+}")
             }
+            Operand::Far { segment, offset } => write!(f, "{segment}:{offset}"),
         }
     }
 }
 
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.prefixes.lock {
+            f.write_str("lock ")?;
+        }
+        match self.prefixes.rep {
+            Some(Rep::Rep) => f.write_str("rep ")?,
+            Some(Rep::Repne) => f.write_str("repne ")?,
+            None => {}
+        }
+
         write!(f, "{}", self.op)?;
+        if self.op.is_string() {
+            f.write_str(match self.width {
+                Width::Byte => "b",
+                Width::Word => "w",
+            })?;
+        }
+
         let mut separator = " ";
         for operand in self.operands.iter().filter(|o| **o != Operand::None) {
             f.write_str(separator)?;
