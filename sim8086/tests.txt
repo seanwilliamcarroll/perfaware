@@ -4,3 +4,5 @@
 ~/computer_enhance/perfaware/part1/listing_0040_challenge_movs.asm
 ~/computer_enhance/perfaware/part1/listing_0041_add_sub_cmp_jnz.asm
 ~/computer_enhance/perfaware/part1/listing_0042_completionist_decode.asm
+~/computer_enhance/perfaware/part1/listing_0043_immediate_movs.asm
+~/computer_enhance/perfaware/part1/listing_0044_register_movs.asm
