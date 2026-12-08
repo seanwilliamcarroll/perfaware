@@ -2,3 +2,5 @@
 
 pub mod decode;
 pub mod instruction;
+mod register;
+pub mod simulator;

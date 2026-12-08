@@ -6,9 +6,8 @@
 
 use std::fmt;
 
-use crate::instruction::{
-    Disp, EaBase, Instruction, Mem, Op, Operand, Prefixes, Register, Rep, Width,
-};
+use crate::instruction::{Disp, EaBase, Instruction, Mem, Op, Operand, Prefixes, Rep, Width};
+use crate::register::Register;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
