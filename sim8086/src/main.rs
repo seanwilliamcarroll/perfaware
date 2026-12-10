@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     };
 
     if args.exec {
-        let mut sim = Simulator::new();
+        let mut sim = Simulator::default();
         let mut address = 0;
         while address < bytes.len() {
             match decode(&bytes, address) {
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
             }
         }
         println!();
-        sim.print_reg_file();
+        sim.print();
     } else {
         println!("bits 16");
 

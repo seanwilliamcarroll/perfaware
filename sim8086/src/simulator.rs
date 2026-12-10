@@ -1,6 +1,7 @@
-use crate::instruction::{Instruction, Op, Operand, Width};
-use crate::register::{Register, SEG_REGS, WORD_REGS};
+use crate::instruction::{Instruction, Op, Operand};
+use crate::register::Register;
 
+#[derive(Default)]
 struct Flags {
     zero: bool,
     signed: bool,
@@ -10,29 +11,48 @@ struct Flags {
 }
 
 impl Flags {
-    fn new() -> Self {
-        Self {
-            zero: false,
-            signed: false,
-            parity: false,
-            carry: false,
-            aux_carry: false,
+    pub fn set_flags(&mut self, value: u16) {
+        self.zero = value == 0x0;
+        self.signed = (value & 0x8000) == 0x8000;
+        self.parity = (value & 0xFF).count_ones() % 2 == 0;
+    }
+
+    pub fn print(&self) {
+        print!("Flags: ");
+        if self.parity {
+            print!("P");
         }
+        if self.zero {
+            print!("Z");
+        }
+        if self.signed {
+            print!("S");
+        }
+        println!();
     }
 }
 
-const TOTAL_REG_COUNT: usize = SEG_REGS.len() + WORD_REGS.len();
+const SEG_REGS_IN_PRINT_ORDER: [Register; 4] =
+    [Register::Es, Register::Cs, Register::Ss, Register::Ds];
+const WORD_REGS_IN_PRINT_ORDER: [Register; 8] = [
+    Register::Ax,
+    Register::Bx,
+    Register::Cx,
+    Register::Dx,
+    Register::Sp,
+    Register::Bp,
+    Register::Si,
+    Register::Di,
+];
 
+const TOTAL_REG_COUNT: usize = SEG_REGS_IN_PRINT_ORDER.len() + WORD_REGS_IN_PRINT_ORDER.len();
+
+#[derive(Default)]
 struct RegisterFile {
     storage: [u16; TOTAL_REG_COUNT],
 }
 
 impl RegisterFile {
-    pub fn new() -> Self {
-        Self {
-            storage: [0u16; TOTAL_REG_COUNT],
-        }
-    }
     pub fn reg_to_index(reg: Register) -> usize {
         match reg {
             Register::Ax | Register::Al | Register::Ah => 0,
@@ -44,9 +64,9 @@ impl RegisterFile {
             Register::Si => 6,
             Register::Di => 7,
             Register::Es => 8,
-            Register::Ss => 9,
-            Register::Ds => 10,
-            Register::Cs => 11,
+            Register::Cs => 9,
+            Register::Ss => 10,
+            Register::Ds => 11,
         }
     }
 
@@ -64,23 +84,27 @@ impl RegisterFile {
         )
     }
 
-    pub fn print_reg_file(&self) {
+    pub fn print(&self) {
         println!("Final registers:");
-        for index in 0..WORD_REGS.len() {
-            println!(
-                "      {}: 0x{:04X} ({})",
-                WORD_REGS[index].name(),
-                self.storage[index],
-                self.storage[index]
-            );
+        for index in 0..WORD_REGS_IN_PRINT_ORDER.len() {
+            if self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])] != 0x0 {
+                println!(
+                    "      {}: 0x{:04X} ({})",
+                    WORD_REGS_IN_PRINT_ORDER[index].name(),
+                    self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])],
+                    self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])]
+                );
+            }
         }
-        for index in 0..SEG_REGS.len() {
-            println!(
-                "      {}: 0x{:04X} ({})",
-                SEG_REGS[index].name(),
-                self.storage[WORD_REGS.len() + index],
-                self.storage[WORD_REGS.len() + index]
-            );
+        for index in 0..SEG_REGS_IN_PRINT_ORDER.len() {
+            if self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])] != 0x0 {
+                println!(
+                    "      {}: 0x{:04X} ({})",
+                    SEG_REGS_IN_PRINT_ORDER[index].name(),
+                    self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])],
+                    self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])]
+                );
+            }
         }
     }
 
@@ -89,7 +113,7 @@ impl RegisterFile {
         if Self::is_lo_register(reg) {
             output & 0xFF
         } else if Self::is_hi_register(reg) {
-            (output & 0xFF) >> 8
+            (output & 0xFF00) >> 8
         } else {
             output
         }
@@ -107,44 +131,73 @@ impl RegisterFile {
     }
 }
 
+#[derive(Default)]
 pub struct Simulator {
     reg_file: RegisterFile,
     flags: Flags,
 }
 
 impl Simulator {
-    pub fn new() -> Self {
-        Self {
-            reg_file: RegisterFile::new(),
-            flags: Flags::new(),
+    pub fn get_operand_value(&self, operand: Operand) -> u16 {
+        match operand {
+            Operand::Imm(imm) => imm,
+            Operand::Reg(reg) => self.reg_file.get_reg_value(reg),
+            other => todo!("Not yet implemented for {other:?}"),
+        }
+    }
+
+    fn do_arithmetic_op(op: Op, dest_value: u16, src_value: u16) -> u16 {
+        match op {
+            Op::Add => dest_value.wrapping_add(src_value),
+            Op::Sub | Op::Cmp => dest_value.wrapping_sub(src_value),
+            other => todo!("Not yet implemented for {other}"),
         }
     }
 
     pub fn execute_inst(&mut self, inst: &Instruction) {
+        let operand_1 = self.get_operand_value(inst.operands[1]);
         match inst.op {
-            Op::Mov => {
-                match (inst.operands[0], inst.operands[1]) {
-                    (Operand::Reg(dest), Operand::Reg(src)) => {
-                        // Reg to Reg move
-                        let src_value = self.reg_file.get_reg_value(src);
-                        // let dest_value = self.reg_file.get_reg_value(dest);
-                        self.reg_file.store_reg_value(dest, src_value);
-                        // let new_dest_value = self.reg_file.get_reg_value(dest);
-                        // print!("; {dest}:0x{dest_value:04X}->0x{new_dest_value:04X}");
-                    }
-                    (Operand::Reg(dest), Operand::Imm(src)) => {
-                        // Imm to Reg move
-                        self.reg_file.store_reg_value(dest, src);
-                        // print!("; {dest}:0x{dest_value:04X}->0x{new_dest_value:04X}");
+            Op::Mov => match inst.operands[0] {
+                Operand::Reg(dest) => {
+                    self.reg_file.store_reg_value(dest, operand_1);
+                }
+                _ => todo!(),
+            },
+            Op::Add | Op::Sub => {
+                let dest_value = match inst.operands[0] {
+                    Operand::Reg(dest) => {
+                        let output = Self::do_arithmetic_op(
+                            inst.op,
+                            self.reg_file.get_reg_value(dest),
+                            operand_1,
+                        );
+                        self.reg_file.store_reg_value(dest, output);
+                        output
                     }
                     _ => todo!(),
-                }
+                };
+                self.flags.set_flags(dest_value);
+            }
+            Op::Cmp => {
+                let dest_value = match inst.operands[0] {
+                    Operand::Reg(dest) => {
+                        // Set flags only
+                        Self::do_arithmetic_op(
+                            inst.op,
+                            self.reg_file.get_reg_value(dest),
+                            operand_1,
+                        )
+                    }
+                    _ => todo!(),
+                };
+                self.flags.set_flags(dest_value);
             }
             _ => todo!("Unsupported instruction type: {}", inst.op),
         }
     }
 
-    pub fn print_reg_file(&self) {
-        self.reg_file.print_reg_file();
+    pub fn print(&self) {
+        self.reg_file.print();
+        self.flags.print();
     }
 }
