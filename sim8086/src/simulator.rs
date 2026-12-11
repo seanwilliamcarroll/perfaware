@@ -6,8 +6,8 @@ struct Flags {
     zero: bool,
     signed: bool,
     parity: bool,
-    carry: bool,
-    aux_carry: bool,
+    _carry: bool,
+    _aux_carry: bool,
 }
 
 impl Flags {
@@ -50,6 +50,7 @@ const TOTAL_REG_COUNT: usize = SEG_REGS_IN_PRINT_ORDER.len() + WORD_REGS_IN_PRIN
 #[derive(Default)]
 struct RegisterFile {
     storage: [u16; TOTAL_REG_COUNT],
+    instruction_pointer: u16,
 }
 
 impl RegisterFile {
@@ -86,26 +87,28 @@ impl RegisterFile {
 
     pub fn print(&self) {
         println!("Final registers:");
+        let leading_gap = "      ";
         for index in 0..WORD_REGS_IN_PRINT_ORDER.len() {
-            if self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])] != 0x0 {
+            let value = self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])];
+            if value != 0x0 {
                 println!(
-                    "      {}: 0x{:04X} ({})",
+                    "{leading_gap}{0}: 0x{1:04X} ({1})",
                     WORD_REGS_IN_PRINT_ORDER[index].name(),
-                    self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])],
-                    self.storage[Self::reg_to_index(WORD_REGS_IN_PRINT_ORDER[index])]
+                    value,
                 );
             }
         }
         for index in 0..SEG_REGS_IN_PRINT_ORDER.len() {
-            if self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])] != 0x0 {
+            let value = self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])];
+            if value != 0x0 {
                 println!(
-                    "      {}: 0x{:04X} ({})",
+                    "{leading_gap}{0}: 0x{1:04X} ({1})",
                     SEG_REGS_IN_PRINT_ORDER[index].name(),
-                    self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])],
-                    self.storage[Self::reg_to_index(SEG_REGS_IN_PRINT_ORDER[index])]
+                    value,
                 );
             }
         }
+        println!("{leading_gap}ip: 0x{0:04X} ({0})", self.instruction_pointer);
     }
 
     pub fn get_reg_value(&self, reg: Register) -> u16 {
@@ -128,6 +131,18 @@ impl RegisterFile {
         } else {
             self.storage[dest_index] = value;
         }
+    }
+
+    pub fn instruction_pointer(&self) -> u16 {
+        self.instruction_pointer
+    }
+
+    pub fn increment_instruction_pointer(&mut self, bytes: usize) {
+        self.instruction_pointer += bytes as u16;
+    }
+
+    pub fn add_offset_to_instruction_pointer(&mut self, offset: i16) {
+        self.instruction_pointer = ((self.instruction_pointer as i16) + offset) as u16;
     }
 }
 
@@ -155,11 +170,13 @@ impl Simulator {
     }
 
     pub fn execute_inst(&mut self, inst: &Instruction) {
-        let operand_1 = self.get_operand_value(inst.operands[1]);
+        // Decode stage occurs here
+        self.reg_file.increment_instruction_pointer(inst.size);
         match inst.op {
             Op::Mov => match inst.operands[0] {
                 Operand::Reg(dest) => {
-                    self.reg_file.store_reg_value(dest, operand_1);
+                    self.reg_file
+                        .store_reg_value(dest, self.get_operand_value(inst.operands[1]));
                 }
                 _ => todo!(),
             },
@@ -169,7 +186,7 @@ impl Simulator {
                         let output = Self::do_arithmetic_op(
                             inst.op,
                             self.reg_file.get_reg_value(dest),
-                            operand_1,
+                            self.get_operand_value(inst.operands[1]),
                         );
                         self.reg_file.store_reg_value(dest, output);
                         output
@@ -185,12 +202,23 @@ impl Simulator {
                         Self::do_arithmetic_op(
                             inst.op,
                             self.reg_file.get_reg_value(dest),
-                            operand_1,
+                            self.get_operand_value(inst.operands[1]),
                         )
                     }
                     _ => todo!(),
                 };
                 self.flags.set_flags(dest_value);
+            }
+            Op::Jne | Op::Je => {
+                if let Operand::Rel(offset) = inst.operands[0] {
+                    if (!self.flags.zero && inst.op == Op::Jne)
+                        || (self.flags.zero && inst.op == Op::Je)
+                    {
+                        self.reg_file.add_offset_to_instruction_pointer(offset);
+                    }
+                } else {
+                    panic!("Poorly formed Jump!");
+                }
             }
             _ => todo!("Unsupported instruction type: {}", inst.op),
         }
@@ -199,5 +227,9 @@ impl Simulator {
     pub fn print(&self) {
         self.reg_file.print();
         self.flags.print();
+    }
+
+    pub fn instruction_pointer(&self) -> u16 {
+        self.reg_file.instruction_pointer()
     }
 }

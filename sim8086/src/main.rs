@@ -31,14 +31,12 @@ fn main() -> ExitCode {
 
     if args.exec {
         let mut sim = Simulator::default();
-        let mut address = 0;
-        while address < bytes.len() {
-            match decode(&bytes, address) {
+        while (sim.instruction_pointer() as usize) < bytes.len() {
+            match decode(&bytes, sim.instruction_pointer() as usize) {
                 Ok(inst) => {
                     print!("{inst}\t");
                     sim.execute_inst(&inst);
                     println!();
-                    address += inst.size;
                 }
                 Err(err) => {
                     eprintln!("error: {err}");
