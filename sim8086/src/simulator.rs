@@ -1,7 +1,7 @@
-use crate::instruction::{Instruction, Op, Operand};
+use crate::instruction::{EaBase, Instruction, Mem, Op, Operand};
 use crate::register::Register;
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Flags {
     zero: bool,
     signed: bool,
@@ -47,7 +47,7 @@ const WORD_REGS_IN_PRINT_ORDER: [Register; 8] = [
 
 const TOTAL_REG_COUNT: usize = SEG_REGS_IN_PRINT_ORDER.len() + WORD_REGS_IN_PRINT_ORDER.len();
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct RegisterFile {
     storage: [u16; TOTAL_REG_COUNT],
     instruction_pointer: u16,
@@ -146,17 +146,68 @@ impl RegisterFile {
     }
 }
 
-#[derive(Default)]
+const MEMORY_SIZE_BYTES: usize = 1 << 16;
+
+#[derive(Debug)]
 pub struct Simulator {
     reg_file: RegisterFile,
     flags: Flags,
+    memory: [u8; MEMORY_SIZE_BYTES],
+}
+
+impl Default for Simulator {
+    fn default() -> Self {
+        Self {
+            reg_file: RegisterFile::default(),
+            flags: Flags::default(),
+            memory: [0; MEMORY_SIZE_BYTES],
+        }
+    }
 }
 
 impl Simulator {
+    pub fn calculate_memory_address(&self, mem: Mem) -> u16 {
+        let initial_address = if let Some(effective_addr) = mem.base {
+            let reg_offset: u16 = match effective_addr {
+                EaBase::BxSi => {
+                    self.reg_file.get_reg_value(Register::Bx)
+                        + self.reg_file.get_reg_value(Register::Si)
+                }
+                EaBase::BxDi => {
+                    self.reg_file.get_reg_value(Register::Bx)
+                        + self.reg_file.get_reg_value(Register::Di)
+                }
+                EaBase::BpSi => {
+                    self.reg_file.get_reg_value(Register::Bp)
+                        + self.reg_file.get_reg_value(Register::Si)
+                }
+                EaBase::BpDi => {
+                    self.reg_file.get_reg_value(Register::Bp)
+                        + self.reg_file.get_reg_value(Register::Di)
+                }
+                EaBase::Si => self.reg_file.get_reg_value(Register::Si),
+                EaBase::Di => self.reg_file.get_reg_value(Register::Di),
+                EaBase::Bp => self.reg_file.get_reg_value(Register::Bp),
+                EaBase::Bx => self.reg_file.get_reg_value(Register::Bx),
+            };
+            reg_offset
+        } else {
+            // Direct address
+            0
+        };
+        let disp = mem.disp.value();
+        ((initial_address as i16) + disp) as u16
+    }
+
     pub fn get_operand_value(&self, operand: Operand) -> u16 {
         match operand {
             Operand::Imm(imm) => imm,
             Operand::Reg(reg) => self.reg_file.get_reg_value(reg),
+            Operand::Mem(mem) => {
+                let address = self.calculate_memory_address(mem) as usize;
+                // TODO: Single byte accesses?
+                u16::from_le_bytes([self.memory[address], self.memory[address + 1]])
+            }
             other => todo!("Not yet implemented for {other:?}"),
         }
     }
@@ -177,6 +228,13 @@ impl Simulator {
                 Operand::Reg(dest) => {
                     self.reg_file
                         .store_reg_value(dest, self.get_operand_value(inst.operands[1]));
+                }
+                Operand::Mem(mem) => {
+                    let dest_address = self.calculate_memory_address(mem);
+                    let source = self.get_operand_value(inst.operands[1]);
+                    // TODO: single byte accesses?
+                    self.memory[dest_address as usize] = (source & 0xFF) as u8;
+                    self.memory[dest_address as usize + 1] = ((source >> 8) & 0xFF) as u8;
                 }
                 _ => todo!(),
             },
