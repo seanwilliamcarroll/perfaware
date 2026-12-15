@@ -16,6 +16,10 @@ struct Args {
     /// Execute the program (not implemented yet; currently does nothing).
     #[arg(long)]
     exec: bool,
+
+    /// Dump the program to memory
+    #[arg(long)]
+    dump: bool,
 }
 
 fn main() -> ExitCode {
@@ -46,6 +50,9 @@ fn main() -> ExitCode {
         }
         println!();
         sim.print();
+        if args.dump {
+            fs::write("output.data", sim.memory).expect("bad write");
+        }
     } else {
         println!("bits 16");
 

@@ -146,13 +146,13 @@ impl RegisterFile {
     }
 }
 
-const MEMORY_SIZE_BYTES: usize = 1 << 16;
+const MEMORY_SIZE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Simulator {
     reg_file: RegisterFile,
     flags: Flags,
-    memory: [u8; MEMORY_SIZE_BYTES],
+    pub memory: [u8; MEMORY_SIZE_BYTES],
 }
 
 impl Default for Simulator {
