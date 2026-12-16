@@ -1,3 +1,6 @@
+use std::fs::File;
+use std::io::{BufWriter, Write};
+
 use clap::Parser;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -32,11 +35,15 @@ fn generate_lat_lon_pair(
     }
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
     let args = Args::parse();
     let mut rng = StdRng::seed_from_u64(args.seed);
 
-    println!("{{ \"pairs\": [");
+    let file = File::create("pairs.json")?;
+
+    let mut writer = BufWriter::new(file);
+
+    writeln!(writer, "{{ \"pairs\": [")?;
 
     let (x_range_low, x_range_high) = if args.cluster {
         todo!()
@@ -53,12 +60,17 @@ fn main() {
             y_range_low,
             y_range_high,
         );
-        print!("    {{\"x0\": {x0},\"y0\": {y0},\"x1\": {x1},\"y1\": {y1}}}");
+        write!(
+            writer,
+            "    {{\"x0\": {x0},\"y0\": {y0},\"x1\": {x1},\"y1\": {y1}}}"
+        )?;
         if index != args.count - 1 {
-            print!(",");
+            write!(writer, ",")?;
         }
-        println!();
+        writeln!(writer)?;
     }
 
-    println!("]}}");
+    writeln!(writer, "]}}")?;
+
+    Ok(())
 }

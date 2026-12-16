@@ -1,1 +1,4 @@
 formula/build/
+*.json
+*.f64
+
