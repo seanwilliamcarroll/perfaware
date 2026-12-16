@@ -13,26 +13,9 @@ struct Args {
     cluster: bool,
 }
 
-struct SurfacePoint {
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-}
-
-fn generate_lat_lon_pair(
-    rng: &mut StdRng,
-    x_range_low: f64,
-    x_range_high: f64,
-    y_range_low: f64,
-    y_range_high: f64,
-) -> SurfacePoint {
-    SurfacePoint {
-        x0: rng.random_range(x_range_low..x_range_high),
-        y0: rng.random_range(y_range_low..y_range_high),
-        x1: rng.random_range(x_range_low..x_range_high),
-        y1: rng.random_range(y_range_low..y_range_high),
-    }
+fn generate_random_range(rng: &mut StdRng, range_lo: f64, range_hi: f64, width: f64) -> (f64, f64) {
+    let anchor = rng.random_range(range_lo..range_hi);
+    (anchor - width, anchor + width)
 }
 
 fn main() -> std::io::Result<()> {
@@ -45,21 +28,32 @@ fn main() -> std::io::Result<()> {
 
     writeln!(writer, "{{ \"pairs\": [")?;
 
-    let (x_range_low, x_range_high) = if args.cluster {
-        todo!()
+    let (x0_range_low, x0_range_high) = if args.cluster {
+        generate_random_range(&mut rng, -160.0, 160.0, 10.0)
     } else {
         (-180.0, 180.0)
     };
-    let (y_range_low, y_range_high) = if args.cluster { todo!() } else { (-90.0, 90.0) };
+    let (x1_range_low, x1_range_high) = if args.cluster {
+        generate_random_range(&mut rng, -160.0, 160.0, 10.0)
+    } else {
+        (-180.0, 180.0)
+    };
+    let (y0_range_low, y0_range_high) = if args.cluster {
+        generate_random_range(&mut rng, -70.0, 70.0, 10.0)
+    } else {
+        (-90.0, 90.0)
+    };
+    let (y1_range_low, y1_range_high) = if args.cluster {
+        generate_random_range(&mut rng, -70.0, 70.0, 10.0)
+    } else {
+        (-90.0, 90.0)
+    };
 
     for index in 0..args.count {
-        let SurfacePoint { x0, y0, x1, y1 } = generate_lat_lon_pair(
-            &mut rng,
-            x_range_low,
-            x_range_high,
-            y_range_low,
-            y_range_high,
-        );
+        let x0 = rng.random_range(x0_range_low..x0_range_high);
+        let y0 = rng.random_range(y0_range_low..y0_range_high);
+        let x1 = rng.random_range(x1_range_low..x1_range_high);
+        let y1 = rng.random_range(y1_range_low..y1_range_high);
         write!(
             writer,
             "    {{\"x0\": {x0},\"y0\": {y0},\"x1\": {x1},\"y1\": {y1}}}"
