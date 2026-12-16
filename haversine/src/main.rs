@@ -5,6 +5,14 @@ use clap::Parser;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
+const X_RANGE_LO: f64 = -180.0;
+const X_RANGE_HI: f64 = 180.0;
+const Y_RANGE_LO: f64 = -90.0;
+const Y_RANGE_HI: f64 = 90.0;
+
+const X_RANGE: (f64, f64) = (X_RANGE_LO, X_RANGE_HI);
+const Y_RANGE: (f64, f64) = (Y_RANGE_LO, Y_RANGE_HI);
+
 #[derive(Parser)]
 struct Args {
     seed: u64,
@@ -31,22 +39,22 @@ fn main() -> std::io::Result<()> {
     let (x0_range_low, x0_range_high) = if args.cluster {
         generate_random_range(&mut rng, -160.0, 160.0, 10.0)
     } else {
-        (-180.0, 180.0)
+        X_RANGE
     };
     let (x1_range_low, x1_range_high) = if args.cluster {
         generate_random_range(&mut rng, -160.0, 160.0, 10.0)
     } else {
-        (-180.0, 180.0)
+        X_RANGE
     };
     let (y0_range_low, y0_range_high) = if args.cluster {
         generate_random_range(&mut rng, -70.0, 70.0, 10.0)
     } else {
-        (-90.0, 90.0)
+        Y_RANGE
     };
     let (y1_range_low, y1_range_high) = if args.cluster {
         generate_random_range(&mut rng, -70.0, 70.0, 10.0)
     } else {
-        (-90.0, 90.0)
+        Y_RANGE
     };
 
     for index in 0..args.count {
