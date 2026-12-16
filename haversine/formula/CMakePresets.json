@@ -1,0 +1,32 @@
+{
+  "version": 3,
+  "configurePresets": [
+    { "name": "base", "hidden": true, "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "", "CMAKE_EXPORT_COMPILE_COMMANDS": "ON" } },
+
+    { "name": "gcc",   "hidden": true, "inherits": "base",
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "g++" } },
+    { "name": "clang", "hidden": true, "inherits": "base",
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++" } },
+
+    { "name": "O0", "hidden": true, "cacheVariables": { "HAVERSINE_OPT_FLAGS": "-O0 -g" } },
+    { "name": "O2", "hidden": true, "cacheVariables": { "HAVERSINE_OPT_FLAGS": "-O2 -g" } },
+    { "name": "O3", "hidden": true, "cacheVariables": { "HAVERSINE_OPT_FLAGS": "-O3 -march=native -g" } },
+
+    { "name": "gcc-O0",   "inherits": ["gcc", "O0"] },
+    { "name": "gcc-O2",   "inherits": ["gcc", "O2"] },
+    { "name": "gcc-O3",   "inherits": ["gcc", "O3"] },
+    { "name": "clang-O0", "inherits": ["clang", "O0"] },
+    { "name": "clang-O2", "inherits": ["clang", "O2"] },
+    { "name": "clang-O3", "inherits": ["clang", "O3"] }
+  ],
+  "buildPresets": [
+    { "name": "gcc-O0",   "configurePreset": "gcc-O0" },
+    { "name": "gcc-O2",   "configurePreset": "gcc-O2" },
+    { "name": "gcc-O3",   "configurePreset": "gcc-O3" },
+    { "name": "clang-O0", "configurePreset": "clang-O0" },
+    { "name": "clang-O2", "configurePreset": "clang-O2" },
+    { "name": "clang-O3", "configurePreset": "clang-O3" }
+  ]
+}
