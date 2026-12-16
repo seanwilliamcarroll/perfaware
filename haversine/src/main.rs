@@ -1,3 +1,5 @@
+mod haversine;
+
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
@@ -30,11 +32,13 @@ fn main() -> std::io::Result<()> {
     let args = Args::parse();
     let mut rng = StdRng::seed_from_u64(args.seed);
 
-    let file = File::create("pairs.json")?;
+    let pairs_file = File::create("pairs.json")?;
+    let answers_file = File::create("answers.f64")?;
 
-    let mut writer = BufWriter::new(file);
+    let mut pairs_file_writer = BufWriter::new(pairs_file);
+    let mut answers_file_writer = BufWriter::new(answers_file);
 
-    writeln!(writer, "{{ \"pairs\": [")?;
+    writeln!(pairs_file_writer, "{{ \"pairs\": [")?;
 
     let (x0_range_low, x0_range_high) = if args.cluster {
         generate_random_range(&mut rng, -160.0, 160.0, 10.0)
@@ -57,22 +61,38 @@ fn main() -> std::io::Result<()> {
         Y_RANGE
     };
 
+    let mut sum: f64 = 0.0;
+    let sum_coefficient: f64 = 1.0 / (args.count as f64);
     for index in 0..args.count {
         let x0 = rng.random_range(x0_range_low..x0_range_high);
         let y0 = rng.random_range(y0_range_low..y0_range_high);
         let x1 = rng.random_range(x1_range_low..x1_range_high);
         let y1 = rng.random_range(y1_range_low..y1_range_high);
         write!(
-            writer,
-            "    {{\"x0\": {x0},\"y0\": {y0},\"x1\": {x1},\"y1\": {y1}}}"
+            pairs_file_writer,
+            "    {{\"x0\": {x0:.16},\"y0\": {y0:.16},\"x1\": {x1:.16},\"y1\": {y1:.16}}}"
         )?;
-        if index != args.count - 1 {
-            write!(writer, ",")?;
-        }
-        writeln!(writer)?;
-    }
+        let dist = haversine::reference_haversine(x0, y0, x1, y1);
+        answers_file_writer.write_all(&dist.to_le_bytes())?;
 
-    writeln!(writer, "]}}")?;
+        sum += sum_coefficient * dist;
+
+        if index != args.count - 1 {
+            write!(pairs_file_writer, ",")?;
+        }
+        writeln!(pairs_file_writer)?;
+    }
+    answers_file_writer.write_all(&sum.to_le_bytes())?;
+
+    println!(
+        "Method: {}",
+        if args.cluster { "cluster" } else { "uniform" }
+    );
+    println!("Random seed: {}", args.seed);
+    println!("Pair count: {}", args.count);
+    println!("Expected sum: {sum:.16}");
+
+    writeln!(pairs_file_writer, "]}}")?;
 
     Ok(())
 }
