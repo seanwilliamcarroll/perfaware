@@ -1,4 +1,4 @@
-mod haversine;
+use haversine::haversine;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
