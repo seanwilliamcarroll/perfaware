@@ -1,4 +1,3 @@
-// use haversine::haversine;
 use haversine::json::{parse_json_element, JsonElement};
 use haversine::reference;
 
