@@ -1,4 +1,4 @@
-use haversine::haversine;
+use haversine::reference;
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -72,7 +72,7 @@ fn main() -> std::io::Result<()> {
             pairs_file_writer,
             "    {{\"x0\": {x0:.16},\"y0\": {y0:.16},\"x1\": {x1:.16},\"y1\": {y1:.16}}}"
         )?;
-        let dist = haversine::reference_haversine(x0, y0, x1, y1);
+        let dist = reference::reference_haversine(x0, y0, x1, y1);
         answers_file_writer.write_all(&dist.to_le_bytes())?;
 
         sum += sum_coefficient * dist;
