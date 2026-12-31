@@ -9,26 +9,31 @@ struct Args {
     answer_file: Option<String>,
 }
 
-fn get_timestamp() -> u64 {
-    unsafe { core::arch::x86_64::_rdtsc() }
+fn get_timestamp_and_coreid() -> (u64, u32) {
+    unsafe {
+        let mut coreid: u32 = 0;
+        let coreid_ptr: *mut u32 = &mut coreid;
+        let out = core::arch::x86_64::__rdtscp(coreid_ptr);
+        (out, *coreid_ptr)
+    }
 }
 
 fn main() -> std::io::Result<()> {
-    let start_ts = get_timestamp();
+    let (start_ts, start_coreid) = get_timestamp_and_coreid();
 
     let args = Args::parse();
 
-    let after_args_ts = get_timestamp();
+    let (after_args_ts, after_args_coreid) = get_timestamp_and_coreid();
 
     let input_string = std::fs::read_to_string(args.input_file)?;
 
-    let after_read_ts = get_timestamp();
+    let (after_read_ts, after_read_coreid) = get_timestamp_and_coreid();
 
     let input = input_string.into_bytes();
 
     let (json_element, _) = parse_json_element(&input, 0);
 
-    let after_parse_ts = get_timestamp();
+    let (after_parse_ts, after_parse_coreid) = get_timestamp_and_coreid();
 
     let mut sum = 0.0f64;
 
@@ -46,7 +51,7 @@ fn main() -> std::io::Result<()> {
         sum += sum_coefficient * reference::reference_haversine(x0, y0, x1, y1);
     }
 
-    let after_sum_ts = get_timestamp();
+    let (after_sum_ts, after_sum_coreid) = get_timestamp_and_coreid();
 
     println!("Found {num_elements} pairs");
     println!("Sum: {sum:.16}");
@@ -54,6 +59,7 @@ fn main() -> std::io::Result<()> {
     println!();
     println!("--------------------------------------------------------------------------------");
 
+    println!("COREIDs: 0x{start_coreid:08X} -> 0x{after_args_coreid:08X} -> 0x{after_read_coreid:08X} -> 0x{after_parse_coreid:08X} -> 0x{after_sum_coreid:08X}");
     println!("Initial timestamp: {start_ts:>20}");
     println!("Final timestamp  : {after_sum_ts:>20}");
     let total_diff = after_sum_ts - start_ts;
